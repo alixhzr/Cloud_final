@@ -1,4 +1,3 @@
-# Personal variant, no secrets. Declare matching variables in variables.tf.
 theme                   = "Debate club motions"
 app_name                = "Debate club motions"
 resource_prefix         = "ci-alinur-turlybai-9656"
