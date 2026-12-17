@@ -8,3 +8,17 @@ module "network" {
   db_subnet_cidrs     = var.db_subnet_cidrs
   app_nodeport        = var.app_nodeport
 }
+
+module "storage" {
+  source = "./modules/storage"
+
+  prefix                = var.resource_prefix
+  backup_retention_days = var.backup_retention_days
+}
+
+module "secrets" {
+  source = "./modules/secrets"
+
+  prefix              = var.resource_prefix
+  password_min_length = var.password_min_length
+}
