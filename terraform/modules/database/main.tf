@@ -55,7 +55,6 @@ resource "aws_launch_template" "node" {
     name = var.instance_profile_name
   }
 
-  vpc_security_group_ids = [var.db_security_group_id]
 
   metadata_options {
     http_endpoint               = "enabled"
@@ -97,6 +96,8 @@ resource "aws_instance" "node" {
 
   subnet_id  = var.db_subnet_ids[each.value.subnet]
   private_ip = cidrhost(var.db_subnet_cidrs[each.value.subnet], each.value.host)
+
+  vpc_security_group_ids = [var.db_security_group_id]
 
   launch_template {
     id      = aws_launch_template.node[each.key].id

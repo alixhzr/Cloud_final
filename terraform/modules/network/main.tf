@@ -182,7 +182,7 @@ resource "aws_vpc_security_group_ingress_rule" "db_pg_from_app" {
 
 resource "aws_vpc_security_group_ingress_rule" "db_pg_replication" {
   security_group_id            = aws_security_group.db.id
-  description                  = "PostgreSQL streaming replication primary <-> replica"
+  description                  = "PostgreSQL streaming replication primary and replica"
   referenced_security_group_id = aws_security_group.db.id
   ip_protocol                  = "tcp"
   from_port                    = 5432

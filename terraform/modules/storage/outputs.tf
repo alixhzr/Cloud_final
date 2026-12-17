@@ -1,2 +1,2 @@
-output "bucket_name" { value = aws_s3_bucket.files.id }
-output "bucket_arn" { value = aws_s3_bucket.files.arn }
+output "bucket_name" { value = local.bucket_name }
+output "bucket_arn" { value = local.bucket_arn }

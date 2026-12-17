@@ -1,14 +1,46 @@
 data "aws_caller_identity" "current" {}
 
-# Bucket names are global: prefix + account id keeps the name unique.
-resource "aws_s3_bucket" "files" {
-  bucket        = "${var.prefix}-files-${data.aws_caller_identity.current.account_id}"
-  force_destroy = true # lab project: terraform destroy must work with objects inside
-  tags          = { Name = "${var.prefix}-files" }
+locals {
+  bucket_name_plain = "${var.prefix}-files-${data.aws_caller_identity.current.account_id}"
+  # Taking the name from the null_resource makes every other resource wait for the bucket.
+  bucket_name = null_resource.bucket.triggers.name
+  bucket_arn  = "arn:aws:s3:::${local.bucket_name}"
+}
+
+# Learner Lab SCP denies s3:GetBucketObjectLockConfiguration, which the provider
+# calls when it reads aws_s3_bucket. The bucket is therefore created with the CLI.
+resource "null_resource" "bucket" {
+  triggers = {
+    name   = local.bucket_name_plain
+    region = "us-east-1"
+  }
+
+  provisioner "local-exec" {
+    command = <<-EOT
+      aws s3api head-bucket --bucket ${self.triggers.name} 2>/dev/null || \
+      aws s3api create-bucket --bucket ${self.triggers.name} --region ${self.triggers.region}
+      aws s3api put-bucket-tagging --bucket ${self.triggers.name} \
+        --tagging 'TagSet=[{Key=Project,Value=${var.prefix}}]'
+    EOT
+  }
+
+  # force_destroy equivalent: remove every version and delete marker first.
+  provisioner "local-exec" {
+    when       = destroy
+    on_failure = continue
+    command    = <<-EOT
+      b=${self.triggers.name}
+      aws s3api list-object-versions --bucket $b --query 'Versions[].[Key,VersionId]' --output text | \
+        while read k v; do [ "$k" != "None" ] && aws s3api delete-object --bucket $b --key "$k" --version-id "$v" >/dev/null; done
+      aws s3api list-object-versions --bucket $b --query 'DeleteMarkers[].[Key,VersionId]' --output text | \
+        while read k v; do [ "$k" != "None" ] && aws s3api delete-object --bucket $b --key "$k" --version-id "$v" >/dev/null; done
+      aws s3api delete-bucket --bucket $b
+    EOT
+  }
 }
 
 resource "aws_s3_bucket_public_access_block" "files" {
-  bucket                  = aws_s3_bucket.files.id
+  bucket                  = local.bucket_name
   block_public_acls       = true
   block_public_policy     = true
   ignore_public_acls      = true
@@ -16,14 +48,14 @@ resource "aws_s3_bucket_public_access_block" "files" {
 }
 
 resource "aws_s3_bucket_versioning" "files" {
-  bucket = aws_s3_bucket.files.id
+  bucket = local.bucket_name
   versioning_configuration {
     status = "Enabled"
   }
 }
 
 resource "aws_s3_bucket_server_side_encryption_configuration" "files" {
-  bucket = aws_s3_bucket.files.id
+  bucket = local.bucket_name
   rule {
     apply_server_side_encryption_by_default {
       sse_algorithm = "AES256"
@@ -33,7 +65,7 @@ resource "aws_s3_bucket_server_side_encryption_configuration" "files" {
 }
 
 resource "aws_s3_bucket_ownership_controls" "files" {
-  bucket = aws_s3_bucket.files.id
+  bucket = local.bucket_name
   rule {
     object_ownership = "BucketOwnerEnforced"
   }
@@ -46,8 +78,8 @@ data "aws_iam_policy_document" "tls_only" {
     effect  = "Deny"
     actions = ["s3:*"]
     resources = [
-      aws_s3_bucket.files.arn,
-      "${aws_s3_bucket.files.arn}/*",
+      local.bucket_arn,
+      "${local.bucket_arn}/*",
     ]
     principals {
       type        = "*"
@@ -62,13 +94,13 @@ data "aws_iam_policy_document" "tls_only" {
 }
 
 resource "aws_s3_bucket_policy" "files" {
-  bucket     = aws_s3_bucket.files.id
+  bucket     = local.bucket_name
   policy     = data.aws_iam_policy_document.tls_only.json
   depends_on = [aws_s3_bucket_public_access_block.files]
 }
 
 resource "aws_s3_bucket_lifecycle_configuration" "files" {
-  bucket     = aws_s3_bucket.files.id
+  bucket     = local.bucket_name
   depends_on = [aws_s3_bucket_versioning.files]
 
   # Old versions of any object are removed after the variant's retention.
