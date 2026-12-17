@@ -86,3 +86,9 @@ def test_secrets_from_files(tmp_path, monkeypatch):
     assert s.secret_key == GOOD_KEY
     assert s.db_url == "postgresql+psycopg://app_rw:p%40ss%2Fword@db:5432/campus"
     assert s.db_engine == "postgresql"
+
+
+def test_variant_password_policy():
+    assert check_password("DebateMotion42")["ok"] is True  # no symbol needed
+    assert check_password("DebateMot42")["ok"] is False  # 11 characters
+    assert check_password("DebateMotion42", require_symbol=True)["ok"] is False
