@@ -40,3 +40,12 @@ module "database" {
   # the VMs read their passwords from SSM, so the parameters must exist first
   depends_on = [module.secrets]
 }
+
+module "cluster" {
+  source                = "./modules/cluster"
+  prefix                = var.resource_prefix
+  app_subnet_ids        = module.network.app_subnet_ids
+  app_subnet_cidrs      = var.app_subnet_cidrs
+  app_security_group_id = module.network.sg_ids["app"]
+  depends_on            = [module.secrets]
+}
