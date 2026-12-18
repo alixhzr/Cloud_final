@@ -1,17 +1,20 @@
-# Starting point only: lint + tests. Extending it (build, security scans,
-# push to a registry, deploy, rollback) is part of your project.
+# CI/CD for variant 9656.
+# Every push/PR: lint -> test (incl. password policy) -> gitleaks -> IaC scan -> build -> Trivy image -> push.
+# Push to main: image ghcr.io/<owner>/<repo>:<git-sha> is pushed, then deployed to k3s through SSM
+# (only when the Learner Lab session keys are set as repository secrets).
 name: ci
 
 on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
-  test:
+  lint-test:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -21,5 +24,94 @@ jobs:
           cache: pip
           cache-dependency-path: requirements-dev.txt
       - run: pip install -r requirements-dev.txt
-      - run: ruff check . && ruff format --check .
-      - run: pytest -q
+      - name: Lint
+        run: ruff check . && ruff format --check .
+      - name: Tests (includes the variant password-policy test)
+        run: pytest -v
+
+  secrets-scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # full history
+      - name: gitleaks (fails on findings)
+        run: docker run --rm -v "$PWD:/repo" zricethezav/gitleaks:latest git /repo --redact --verbose
+
+  iac-scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Trivy config (Terraform, Kubernetes, Dockerfile) - report for the findings table
+        run: |
+          docker run --rm -v "$PWD:/src" aquasec/trivy:latest config \
+            --severity HIGH,CRITICAL --exit-code 0 /src
+      - uses: hashicorp/setup-terraform@v3
+      - name: Terraform fmt and validate
+        run: |
+          cd terraform
+          terraform fmt -check -recursive
+          terraform init -backend=false -input=false
+          terraform validate
+
+  build-scan-push:
+    needs: [lint-test, secrets-scan]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      image: ${{ steps.meta.outputs.image }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: meta
+        run: echo "image=ghcr.io/${GITHUB_REPOSITORY,,}:${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
+      - name: Build (tag = immutable git SHA)
+        run: docker build -t "${{ steps.meta.outputs.image }}" .
+      - name: Trivy image scan (fails on CRITICAL)
+        run: |
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:latest image \
+            --severity CRITICAL --exit-code 1 --ignore-unfixed "${{ steps.meta.outputs.image }}"
+      - name: Push to GitHub Container Registry
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          docker push "${{ steps.meta.outputs.image }}"
+
+  deploy:
+    needs: build-scan-push
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    env:
+      AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+      AWS_SESSION_TOKEN: ${{ secrets.AWS_SESSION_TOKEN }}
+      AWS_DEFAULT_REGION: us-east-1
+      IMAGE: ${{ needs.build-scan-push.outputs.image }}
+    steps:
+      - name: Skip when lab keys are not set
+        id: keys
+        run: |
+          if [ -z "$AWS_SESSION_TOKEN" ]; then
+            echo "No Learner Lab keys in repository secrets: deploy skipped." >> "$GITHUB_STEP_SUMMARY"
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: kubectl set image + rollout status via SSM
+        if: steps.keys.outputs.ok == 'true'
+        run: |
+          ID=$(aws ec2 describe-instances \
+            --filters "Name=tag:Name,Values=ci-alinur-turlybai-9656-k3s-server" "Name=instance-state-name,Values=running" \
+            --query 'Reservations[0].Instances[0].InstanceId' --output text)
+          jq -n --arg img "$IMAGE" '{commands: [
+            "k3s kubectl set image deployment/debate-app app=\($img)",
+            "k3s kubectl rollout status deployment/debate-app --timeout=240s",
+            "k3s kubectl rollout history deployment/debate-app"]}' > params.json
+          CMD=$(aws ssm send-command --instance-ids "$ID" --document-name AWS-RunShellScript \
+            --parameters file://params.json --query Command.CommandId --output text)
+          aws ssm wait command-executed --command-id "$CMD" --instance-id "$ID" || true
+          aws ssm get-command-invocation --command-id "$CMD" --instance-id "$ID" \
+            --query '[Status,StandardOutputContent,StandardErrorContent]' --output text
+          STATUS=$(aws ssm get-command-invocation --command-id "$CMD" --instance-id "$ID" --query Status --output text)
+          test "$STATUS" = "Success" # fail the job if the rollout (readiness probes) failed

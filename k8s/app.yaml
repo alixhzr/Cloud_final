@@ -1,0 +1,168 @@
+# Debate club motions app on k3s. Variant 9656 (prefix ci-alinur-turlybai-9656).
+# Applied by k8s/deploy.sh, which replaces IMAGE_PLACEHOLDER and GIT_SHA_PLACEHOLDER
+# and creates the Secret "app-secrets" from SSM Parameter Store (never stored in git).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: debate-app-config
+  labels:
+    app: debate-app
+data:
+  APP_NAME: "Debate club motions"
+  APP_OWNER: "Alinur Turlybai (variant 9656)"
+  APP_VERSION: "k3s"
+  # ${DB_PASSWORD} is substituted by the app from the Secret.
+  # Failover: change the host to the replica (10.221.21.10) and restart the deployment.
+  DB_URL: "postgresql+psycopg://app_rw:${DB_PASSWORD}@10.221.20.10:5432/campus"
+  STORAGE_BACKEND: "s3"
+  BUCKET: "ci-alinur-turlybai-9656-files-091865642933"
+  AWS_DEFAULT_REGION: "us-east-1"
+  LOG_LEVEL: "INFO"
+  LOG_FORMAT: "json"
+  PASSWORD_MIN_LENGTH: "12"
+  PASSWORD_REQUIRE_SYMBOL: "no"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: debate-app
+  labels:
+    app: debate-app
+spec:
+  replicas: 2
+  revisionHistoryLimit: 5
+  selector:
+    matchLabels:
+      app: debate-app
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0 # zero failed requests during a rolling update
+      maxSurge: 1
+  template:
+    metadata:
+      labels:
+        app: debate-app
+    spec:
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          # ScheduleAnyway so pods can still move to the other zone in the zone-failure drill
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app: debate-app
+      containers:
+        - name: app
+          image: IMAGE_PLACEHOLDER
+          ports:
+            - name: http
+              containerPort: 8000
+          envFrom:
+            - configMapRef:
+                name: debate-app-config
+            - secretRef:
+                name: app-secrets # SECRET_KEY, DB_PASSWORD, CLICKHOUSE_URL
+          env:
+            - name: GIT_SHA
+              value: GIT_SHA_PLACEHOLDER
+          resources:
+            requests:
+              cpu: 200m
+              memory: 192Mi
+            limits:
+              cpu: 500m
+              memory: 384Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          startupProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 3
+            failureThreshold: 20
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 10
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            periodSeconds: 5
+            failureThreshold: 2
+          lifecycle:
+            preStop:
+              exec:
+                command: ["sleep", "5"] # let endpoints update before shutdown
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: debate-app
+  labels:
+    app: debate-app
+spec:
+  type: NodePort
+  selector:
+    app: debate-app
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+      nodePort: 30080 # the only port the ALB security group may reach
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: debate-app
+spec:
+  ingressClassName: traefik
+  rules:
+    - http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: debate-app
+                port:
+                  name: http
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: debate-app
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: debate-app
+  minReplicas: 2
+  maxReplicas: 6
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 60 # variant hpa_cpu_target
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: debate-app
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app: debate-app
