@@ -23,9 +23,13 @@ done
 
 echo "== 2. Secret app-secrets from SSM (values are not printed)"
 TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT; chmod 700 "$TMP"
-get app/secret_key > "$TMP/SECRET_KEY"
-get db/app_rw_password > "$TMP/DB_PASSWORD"
+# printf "$(get)" instead of "get > file": the snap aws-cli wrote empty files that way
+printf '%s' "$(get app/secret_key)" > "$TMP/SECRET_KEY"
+printf '%s' "$(get db/app_rw_password)" > "$TMP/DB_PASSWORD"
 printf 'clickhouse://analytics:%s@10.221.20.20:8123/campus' "$(get db/clickhouse_password)" > "$TMP/CLICKHOUSE_URL"
+for k in SECRET_KEY DB_PASSWORD CLICKHOUSE_URL; do
+  test -s "$TMP/$k" || { echo "ERROR: $k is empty"; exit 1; }
+done
 $K create secret generic app-secrets \
   --from-file=SECRET_KEY="$TMP/SECRET_KEY" \
   --from-file=DB_PASSWORD="$TMP/DB_PASSWORD" \
