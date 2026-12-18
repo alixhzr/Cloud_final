@@ -12,7 +12,7 @@ REPL_PW="$(aws ssm get-parameter --with-decryption --name "/$PREFIX/db/replicati
 test -n "$REPL_PW" || { echo "ERROR: replication password is empty"; exit 1; }
 
 echo "== 1. Check the primary answers"
-sudo -u postgres env PGPASSWORD="$REPL_PW" psql "host=$PRIMARY user=replication dbname=postgres replication=database" -c "IDENTIFY_SYSTEM;" >/dev/null
+sudo -u postgres env PGPASSWORD="$REPL_PW" psql "host=$PRIMARY user=replication replication=true" -c "IDENTIFY_SYSTEM;" >/dev/null
 echo "primary $PRIMARY reachable"
 
 echo "== 2. Stop and wipe the local copy"
